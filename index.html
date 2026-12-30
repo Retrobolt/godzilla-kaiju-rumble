@@ -263,7 +263,7 @@ function initScene() {
 // ---------- City / buildings ----------
 function createCity() {
   const buildings = [];
-  const palette = [0x2c3e50, 0x34495e, 0x3d5a80, 0x2b2f45, 0x403a5e];
+  const palette = [0x4a6580, 0x54748e, 0x5e7ca0, 0x46536e, 0x6b5f8a];
   const half = (WORLD.grid * WORLD.block) / 2;
 
   for (let gx = -WORLD.grid; gx < WORLD.grid; gx++) {
@@ -295,6 +295,12 @@ function createCity() {
         state.scene.add(win);
         mesh.userData.windows = mesh.userData.windows || [];
         mesh.userData.windows.push(win);
+        // Second lit face so the skyline reads from more angles
+        const win2 = new THREE.Mesh(new THREE.PlaneGeometry(d * 0.8, 1.2), winMat);
+        win2.rotation.y = Math.PI / 2;
+        win2.position.set(mesh.position.x + w / 2 + 0.05, 3 + r * 4, mesh.position.z);
+        state.scene.add(win2);
+        mesh.userData.windows.push(win2);
       }
 
       buildings.push(mesh);
@@ -666,6 +672,7 @@ function createMechagodzilla(pos) {
   legL.position.set(-1.1, 1.5, 0); g.add(legL);
   const legR = legL.clone(); legR.position.x = 1.1; g.add(legR);
   g.userData.leftLeg = legL; g.userData.rightLeg = legR;
+  g.userData.legs = [legL, legR];
 
   const footGeo = new THREE.BoxGeometry(1.2, 0.4, 1.8);
   const footL = new THREE.Mesh(footGeo, MAT.mechaDark);
@@ -1033,9 +1040,7 @@ function fireBeam(charge) {
   const len = 30 + c * 25;
   const rad = 0.8 + c * 1.4;
 
-  const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(state.godzilla.quaternion);
-  dir.y = 0; dir.normalize();
-  const origin = state.godzilla.position.clone().add(new THREE.Vector3(0, 6.8, 0));
+  clearBeam(); // replace any live beam (rapid fire)
 
   const beam = new THREE.Mesh(
     new THREE.CylinderGeometry(rad, rad * 0.6, len, 12, 1, true),
@@ -1044,42 +1049,69 @@ function fireBeam(charge) {
       transparent: true, opacity: 0.85, side: THREE.DoubleSide
     })
   );
-  beam.position.copy(origin).add(dir.clone().multiplyScalar(len / 2));
-  beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-  state.scene.add(beam);
-
   const glow = new THREE.PointLight(0x4a9fff, 3 + c * 4, 40);
-  glow.position.copy(origin).add(dir.clone().multiplyScalar(len * 0.4));
+  state.scene.add(beam);
   state.scene.add(glow);
+
+  // The beam tracks Godzilla every frame (updateBeam) instead of freezing
+  // in place — damage sweeps with him as he moves.
+  state.beam = { mesh: beam, glow, len, rad, dmg, ttl: 0.55 + c * 0.65, hit: new Set() };
 
   // Jaw open + plates flash
   state.godzilla.userData.jaw.rotation.x = 0.5;
-  setTimeout(() => { state.godzilla.userData.jaw.rotation.x = 0; }, 600);
+  setTimeout(() => { if (state.godzilla) state.godzilla.userData.jaw.rotation.x = 0; }, 600);
 
-  // Damage in beam path — horizontal raycast. The beam is flat, so compare in
-  // the ground plane; otherwise a low-charge beam (small radius) whiffs on
-  // grounded kaiju purely because of the height mismatch (beam at chest y=6.8
-  // vs. kaiju hit point y~2).
-  const end = origin.clone().add(dir.clone().multiplyScalar(len));
+  sfxBeam(c);
+  spawnParticles(state.godzilla.position.clone().add(new THREE.Vector3(0, 6.8, 0)), 0x9fd4ff, 12);
+}
+
+function clearBeam() {
+  if (!state.beam) return;
+  state.scene.remove(state.beam.mesh);
+  state.scene.remove(state.beam.glow);
+  state.beam = null;
+}
+
+function updateBeam(dt) {
+  const bm = state.beam;
+  if (!bm || !state.godzilla) return;
+  const g = state.godzilla;
+
+  // Re-anchor the beam to Godzilla's current position and facing
+  const dir = new THREE.Vector3(0, 0, 1).applyQuaternion(g.quaternion);
+  dir.y = 0;
+  if (dir.lengthSq() < 0.001) dir.set(0, 0, 1);
+  dir.normalize();
+  const origin = g.position.clone().add(new THREE.Vector3(0, 6.8, 0));
+  bm.mesh.position.copy(origin).add(dir.clone().multiplyScalar(bm.len / 2));
+  bm.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  bm.glow.position.copy(origin).add(dir.clone().multiplyScalar(bm.len * 0.4));
+
+  // Sweeping damage — each entity is hit once per beam. Flat ground-plane
+  // comparison so low beams don't whiff on grounded kaiju (beam at chest
+  // y=6.8 vs kaiju hit point y~2).
+  const end = origin.clone().add(dir.clone().multiplyScalar(bm.len));
   const flatO = origin.clone(); flatO.y = 0;
   const flatE = end.clone(); flatE.y = 0;
   for (const k of state.kaijus) {
+    if (bm.hit.has(k)) continue;
     const kp = k.position.clone(); kp.y = 0;
-    if (pointSegDist(kp, flatO, flatE) < rad + 3) {
-      damageKaiju(k, dmg);
+    if (pointSegDist(kp, flatO, flatE) < bm.rad + 3) {
+      bm.hit.add(k);
+      damageKaiju(k, bm.dmg);
     }
   }
   for (const b of state.buildings) {
+    if (bm.hit.has(b) || b.userData.rubble) continue;
     const bp = b.position.clone(); bp.y = 0;
-    if (pointSegDist(bp, flatO, flatE) < rad + Math.max(b.userData.w, b.userData.d) / 2) {
-      damageBuilding(b, dmg * 0.8);
+    if (pointSegDist(bp, flatO, flatE) < bm.rad + Math.max(b.userData.w, b.userData.d) / 2) {
+      bm.hit.add(b);
+      damageBuilding(b, bm.dmg * 0.8);
     }
   }
 
-  sfxBeam(c);
-  spawnParticles(origin.clone().add(dir.clone().multiplyScalar(3)), 0x9fd4ff, 12);
-
-  setTimeout(() => { state.scene.remove(beam); state.scene.remove(glow); }, 450);
+  bm.ttl -= dt;
+  if (bm.ttl <= 0) clearBeam();
 }
 
 function pointSegDist(p, a, b) {
@@ -1096,8 +1128,9 @@ function tailWhip() {
   center.y = 0;
 
   const R = 14; // exceeds block spacing so road-walking hits things
-  // Sweep animation via tail group rotation (body does NOT spin — player keeps moving)
+  // Tail sweep + full body spin; movement continues independently during the spin
   g.userData.tailWhipT = 0;
+  g.userData.spinT = 0.001;
 
   for (const k of state.kaijus) {
     const d = k.position.distanceTo(center);
@@ -1203,6 +1236,7 @@ function damageKaiju(k, dmg) {
 }
 
 function damageBuilding(b, dmg) {
+  if (b.userData.rubble) return; // already collapsed — don't re-damage or re-collapse
   b.userData.health -= dmg;
   const frac = Math.max(0, b.userData.health / b.userData.maxHealth);
   // Visual damage: darken + slight scale
@@ -1237,7 +1271,7 @@ function collapseBuilding(b) {
     }
   };
   fall();
-  state.buildings = state.buildings.filter(x => x !== b);
+  b.userData.rubble = true; // stays in state.buildings so startGame cleans it up
 }
 
 // ---------- Particles ----------
@@ -1262,6 +1296,7 @@ function spawnParticles(pos, color, count) {
 function updateParticles(dt) {
   for (let i = state.particles.length - 1; i >= 0; i--) {
     const p = state.particles[i];
+    if (p.userData.isMissile) continue; // missiles are stepped in animate()
     p.userData.vel.y -= 25 * dt;
     p.position.addScaledVector(p.userData.vel, dt);
     p.rotation.x += dt * 5; p.rotation.y += dt * 3;
@@ -1289,8 +1324,10 @@ function updateKaijus(dt, time) {
     const dist = dir.length();
     dir.normalize();
 
-    // Face the player
-    k.rotation.y = THREE.MathUtils.lerp(k.rotation.y, Math.atan2(dir.x, dir.z), 0.08);
+    // Face the player (wrap-aware so they never spin the long way around)
+    let fr = Math.atan2(dir.x, dir.z) - k.rotation.y;
+    fr = Math.atan2(Math.sin(fr), Math.cos(fr));
+    k.rotation.y += fr * 0.08;
 
     if (u.type === 'anguirus') {
       if (u.charging) {
@@ -1375,6 +1412,9 @@ function updateKaijus(dt, time) {
       }
     }
 
+    // Keep kaijus out of buildings too
+    collideBuildings(k.position, 2.5);
+
     // Contact damage (non-charging types) — 15/sec per kaiju, forgiving for mobile
     if (!u.charging && !u.diving && dist < 4 && u.type !== 'ghidorah') {
       state.health -= 3 * dt * 5;
@@ -1452,10 +1492,29 @@ function fireGravityBeam(k) {
   sfxBeam(0.6);
 }
 
+// Circle-vs-AABB push-out so monsters collide with buildings instead of
+// walking through them (2D — height is ignored, fine for gameplay)
+function collideBuildings(pos, radius) {
+  for (const b of state.buildings) {
+    if (b.userData.rubble) continue; // flat debris doesn't block
+    const hw = b.userData.w / 2 + radius;
+    const hd = b.userData.d / 2 + radius;
+    const dx = pos.x - b.position.x;
+    const dz = pos.z - b.position.z;
+    if (Math.abs(dx) < hw && Math.abs(dz) < hd) {
+      const px = hw - Math.abs(dx);
+      const pz = hd - Math.abs(dz);
+      if (px < pz) pos.x = b.position.x + (dx >= 0 ? hw : -hw);
+      else pos.z = b.position.z + (dz >= 0 ? hd : -hd);
+    }
+  }
+}
+
 // ---------- Godzilla animation ----------
 function updateGodzilla(dt, time) {
   const g = state.godzilla;
   const u = g.userData;
+  if (u.heading === undefined) u.heading = g.rotation.y;
 
   // Movement — joystick target eased into moveInput for smooth accel/decel
   const mi = state.moveInput, mt = state.moveTarget;
@@ -1464,20 +1523,22 @@ function updateGodzilla(dt, time) {
   mi.y += (mt.y - mi.y) * mEase;
   const mag = Math.min(1, Math.hypot(mi.x, mi.y));
   if (mag > 0.05) {
-    // Move relative to camera yaw
+    // Move relative to camera yaw: screen-right = (cos yaw, 0, -sin yaw),
+    // screen-up (away from camera) = (-sin yaw, 0, -cos yaw). Joystick y is
+    // screen-down-positive, so an up-push (-mi.y) maps onto the forward vector.
     const moveDir = new THREE.Vector3(
-      mi.x * Math.cos(state.camYaw) - mi.y * Math.sin(state.camYaw),
+      mi.x * Math.cos(state.camYaw) + mi.y * Math.sin(state.camYaw),
       0,
-      mi.x * Math.sin(state.camYaw) + mi.y * Math.cos(state.camYaw)
+      -mi.x * Math.sin(state.camYaw) + mi.y * Math.cos(state.camYaw)
     );
     const speed = 9 + mag * 9; // walk to sprint
     g.position.addScaledVector(moveDir.normalize(), speed * dt);
-    // Face movement direction
+    // Face movement direction (eased heading; body spin composites on top)
     const targetRot = Math.atan2(moveDir.x, moveDir.z);
-    let dr = targetRot - g.rotation.y;
+    let dr = targetRot - u.heading;
     while (dr > Math.PI) dr -= Math.PI * 2;
     while (dr < -Math.PI) dr += Math.PI * 2;
-    g.rotation.y += dr * Math.min(1, dt * 8);
+    u.heading += dr * Math.min(1, dt * 8);
     // Walk cycle
     u.leftLeg.rotation.x = Math.sin(time * 8) * 0.5 * mag;
     u.rightLeg.rotation.x = Math.sin(time * 8 + Math.PI) * 0.5 * mag;
@@ -1494,6 +1555,9 @@ function updateGodzilla(dt, time) {
   const B = WORLD.grid * WORLD.block - 10;
   g.position.x = THREE.MathUtils.clamp(g.position.x, -B, B);
   g.position.z = THREE.MathUtils.clamp(g.position.z, -B, B);
+
+  // Collide with buildings
+  collideBuildings(g.position, 3.5);
 
   // Tail sway (idle + walk)
   u.tail.rotation.y = Math.sin(time * 2.5) * 0.25;
@@ -1523,6 +1587,16 @@ function updateGodzilla(dt, time) {
     u.jaw.rotation.x = 0.6 * Math.sin(Math.min(1, t) * Math.PI);
     if (t > 1) { u.roarT = 0; u.head.rotation.x = 0; u.jaw.rotation.x = 0; }
   }
+
+  // Tail-whip body spin: one full 360° composited over the heading. The spin
+  // runs independently of movement, so Godzilla keeps steering while spinning.
+  let spinOff = 0;
+  if (u.spinT !== undefined && u.spinT > 0) {
+    u.spinT += dt * 2.0;
+    spinOff = Math.min(1, u.spinT) * Math.PI * 2;
+    if (u.spinT >= 1) u.spinT = 0;
+  }
+  g.rotation.y = u.heading + spinOff;
 
   // Charging glow: plates brighten with charge (raised floor so the iconic
   // silhouette reads even at rest against the night sky)
@@ -1715,10 +1789,18 @@ function startGame() {
 
   // Reset
   state.score = 0; state.health = 100; state.wave = 0; state.waveActive = false;
+  state.moveTarget.x = state.moveTarget.y = 0;
+  state.moveInput.x = state.moveInput.y = 0;
+  state.charging = false; state.breathCharge = 0;
+  chargeRing.style.setProperty('--charge', '0%');
+  state.camYaw = state.camYawT = Math.PI;
+  state.camPitch = state.camPitchT = 0.5;
+  state.camDist = state.camDistT = 24;
   state.kaijus.forEach(k => state.scene.remove(k)); state.kaijus = [];
   state.buildings.forEach(b => { state.scene.remove(b); if (b.userData.windows) b.userData.windows.forEach(w => state.scene.remove(w)); });
   state.buildings = [];
   state.particles.forEach(p => state.scene.remove(p)); state.particles = [];
+  clearBeam();
   if (state.godzilla) state.scene.remove(state.godzilla);
 
   state.godzilla = createGodzilla();
@@ -1736,6 +1818,7 @@ function startGame() {
 function endGame() {
   state.running = false;
   stopMusic();
+  clearBeam();
   document.getElementById('finalScore').textContent = 'Final Score: ' + state.score;
   document.getElementById('gameOverScreen').classList.remove('hidden');
 }
@@ -1743,6 +1826,7 @@ function endGame() {
 function winGame() {
   state.running = false;
   stopMusic();
+  clearBeam();
   document.getElementById('winScore').textContent = 'Final Score: ' + state.score;
   document.getElementById('winScreen').classList.remove('hidden');
   sfxRoar();
@@ -1767,6 +1851,7 @@ function animate() {
     updateGodzilla(dt, time);
     updateKaijus(dt, time);
     updateParticles(dt);
+    updateBeam(dt);
 
     // Missiles fly straight (they're in particles but with vel)
     for (const p of state.particles) {
@@ -1807,6 +1892,9 @@ window.G = {
   get godzillaPos() { return state.godzilla ? { x: state.godzilla.position.x, y: state.godzilla.position.y, z: state.godzilla.position.z } : null; },
   get particleCount() { return state.particles.length; },
   get plates() { return state.godzilla ? state.godzilla.userData.plates.length : 0; },
+  get rotY() { return state.godzilla ? state.godzilla.rotation.y : 0; },
+  get beam() { return state.beam ? { ttl: +state.beam.ttl.toFixed(2), x: Math.round(state.beam.mesh.position.x), z: Math.round(state.beam.mesh.position.z) } : null; },
+  get buildings() { return state.buildings.map(b => ({ x: Math.round(b.position.x), z: Math.round(b.position.z), w: Math.round(b.userData.w), d: Math.round(b.userData.d), rubble: !!b.userData.rubble })); },
   move: (x, y) => { state.moveTarget.x = x; state.moveTarget.y = y; state.moveInput.x = x; state.moveInput.y = y; },
   setCam: (yaw, pitch, dist) => {
     state.camYaw = state.camYawT = yaw;
@@ -1825,7 +1913,7 @@ window.G = {
   damage: (hp) => { state.health = hp; },
   get kaijuInfo() { return state.kaijus.map(k => ({ type: k.userData.type, health: Math.round(k.userData.health), x: Math.round(k.position.x), z: Math.round(k.position.z) })); },
   teleport: (x, z) => { if (state.godzilla) { state.godzilla.position.x = x; state.godzilla.position.z = z; } },
-  face: (x, z) => { if (state.godzilla) { const dx = x - state.godzilla.position.x, dz = z - state.godzilla.position.z; state.godzilla.rotation.y = Math.atan2(dx, dz); } }
+  face: (x, z) => { if (state.godzilla) { const r = Math.atan2(x - state.godzilla.position.x, z - state.godzilla.position.z); state.godzilla.rotation.y = r; state.godzilla.userData.heading = r; } }
 };
 
 // ---------- Boot ----------

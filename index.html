@@ -1333,9 +1333,9 @@ function updateKaijus(dt, time) {
       }
     }
 
-    // Contact damage (non-charging types)
+    // Contact damage (non-charging types) — 15/sec per kaiju, forgiving for mobile
     if (!u.charging && !u.diving && dist < 4 && u.type !== 'ghidorah') {
-      state.health -= 3 * dt * 10;
+      state.health -= 3 * dt * 5;
     }
   }
 

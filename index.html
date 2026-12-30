@@ -187,8 +187,8 @@ const state = {
   clock: new THREE.Clock(),
   moveInput: { x: 0, y: 0 },
   moveTarget: { x: 0, y: 0 },
-  camYaw: Math.PI, camPitch: 0.5, camDist: 26,
-  camYawT: Math.PI, camPitchT: 0.5, camDistT: 26,
+  camYaw: Math.PI, camPitch: 0.5, camDist: 24,
+  camYawT: Math.PI, camPitchT: 0.5, camDistT: 24,
   muted: false,
   breathCharge: 0, charging: false,
   audioStarted: false,
@@ -394,7 +394,7 @@ function createGodzilla() {
   plateShape.lineTo(0.36, 0.00);
   plateShape.closePath();
   const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
-    depth: 0.22, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.06, bevelSegments: 1
+    depth: 0.36, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.06, bevelSegments: 1
   });
   plateGeo.rotateY(Math.PI / 2); // spread along the spine (Z), thickness side-to-side (X)
 
@@ -424,8 +424,8 @@ function createGodzilla() {
   for (const side of [-1, 1]) {
     for (const [z, y, tilt] of sideSpecs) {
       const p = new THREE.Mesh(plateGeo, MAT.gPlate);
-      p.position.set(side * 0.95, y - 0.2, z);
-      p.scale.setScalar(0.42);
+      p.position.set(side * 1.05, y - 0.2, z);
+      p.scale.setScalar(0.5);
       p.rotation.x = tilt;
       p.rotation.z = -side * 0.30; // lean outward
       g.add(p);
